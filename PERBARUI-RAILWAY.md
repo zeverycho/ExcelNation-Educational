@@ -44,3 +44,6 @@ Di Railway → Deployments → pilih deployment sebelumnya → Redeploy. Data ti
 Ganti 3 file di repo GitHub: `ExcelNation-CBT-Edu.html`, `sw.js`, `server.js` (server tidak berubah). Data di Railway tidak hilang; HP siswa memuat versi baru otomatis.
 
 Baru: ruang tematik (Masjid, Stadion GBK, Lab Terpadu, Lab Fisika, Farmasi, Klinik, Ruang Seni, Lab Komputer); Lab Bandul dan Gelombang; Farmasi (neraca digital, gelas ukur); Klinik Genetika (Punnett: monohibrid, dihibrid, golongan darah, buta warna); Simulator MS Word (garis ###, tabel, drop cap, kolom, bentuk, gambar); Hafalan Notasi (Cherry Pink); paket PAIBP (jenazah, wudhu, zakat/waris), PJOK (senam lantai, kebugaran).
+
+## Error "docker VOLUME ... is not supported, use Railway Volumes"
+Baris `VOLUME` sudah dihapus dari Dockerfile. Buat Volume lewat Railway: tekan lama/klik kanan kanvas proyek → Volume → pilih layanan aplikasi → mount path `/data`. Variabel `DATA_DIR=/data`.
