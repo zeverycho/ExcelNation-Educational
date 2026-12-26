@@ -898,7 +898,7 @@ const KV = {
    Prinsip: (1) server yang memberi cap waktu & versi; (2) data lokal baru dianggap terkirim bila server
    MENGAKUI tiap kunci; (3) semua permintaan punya batas waktu; (4) server restart / data hilang -> sinkron penuh
    otomatis + kirim ulang data milik sendiri; (5) perintah guru (reset/susulan/kumpul) diproses atomik di server. */
-const APP_BUILD = '2026.12.26-buku';
+const APP_BUILD = '2026.12.27-paket';
 const Sync = {
   mode:'local', offset:0, v:0, inst:'', timer:null, busy:0, pushing:0, role:'', nis:'', teacherProof:'', held:{}, resync:false, lastOk:0, fails:0,
   headers(){ const h={'Content-Type':'application/json','x-app':APP_BUILD}; if(this.role==='teacher') h['x-teacher']=this.teacherProof; if(this.nis) h['x-nis']=this.nis; return h; },
@@ -5229,20 +5229,40 @@ const bank=()=>KV.list('gobank:').filter(q=>q&&q.id).sort((a,b)=>ORD(a.sub)-ORD(
 const exams=()=>DB.exams().filter(e=>e.utbk);
 const plain=h=>htmlToText(h||'').replace(/\s+/g,' ').trim();
 
+/* ---------- paket soal & sidik soal ---------- */
+let PKG='Paket 1'; try{ PKG=localStorage.getItem('gou-paket')||PKG; }catch(_){}
+const setPkg=p=>{ PKG=p; try{ localStorage.setItem('gou-paket',p); }catch(_){} };
+const pkgOf=q=>q.pkg||'Paket 1';
+const pkgs=()=>[...new Set([...bank().map(pkgOf),PKG])].sort((a,b)=>a.localeCompare(b,'id',{numeric:true}));
+/* dua soal dengan isi sama (bacaan, teks, opsi/pernyataan) dianggap satu soal */
+const nz=h=>String(h||'').replace(/Bacaan untuk soal\s*\d+\s*[-–]\s*\d+/gi,'').replace(/<(?!img)[^>]*>/gi,'').replace(/&nbsp;|\s+/g,'').toLowerCase();
+const sig=q=>String(hashSeed([nz(q.passage),nz(q.text),(q.options||[]).map(nz).filter(Boolean).sort().join('|'),q.type==='tf'?(q.statements||[]).map(nz).join('|'):''].join('#')));
+const uniq=list=>{ const seen=new Set(); return list.filter(q=>{ const k=sig(q); if(seen.has(k)) return false; seen.add(k); return true; }); };
+/* soal yang sudah pernah diterima siswa pada try out lain */
+function seenBy(nis,exId){
+  const out=new Set();
+  exams().forEach(e=>{ if(e.id===exId) return; const a=DB.att(e.id,nis), qd=a&&a.ids&&DB.qs(e.id); if(!qd) return; const by={}; qd.questions.forEach(q=>by[q.id]=q); a.ids.forEach(id=>{ if(by[id]) out.add(sig(by[id])); }); });
+  return out;
+}
+
 /* ---------- pemilihan soal per siswa ---------- */
 function pick(ex,qs,nis){
-  const ids=[];
+  const ids=[], seen=seenBy(nis,ex.id), all=uniq(qs);
   ex.utbk.subs.forEach(s=>{
-    const pool=qs.filter(q=>q.sub===s.c);
+    const pool=all.filter(q=>q.sub===s.c);
     const parts=s.c==='LIP'&&pool.some(q=>q.part==='S')&&pool.some(q=>q.part==='H')?[['S',Math.ceil(s.n/2)],['H',Math.floor(s.n/2)]]:[[null,s.n]];
     parts.forEach(([part,n])=>{
       const groups=[]; pool.filter(q=>!part||q.part===part).forEach(q=>{ const g=q.pgid?groups.find(x=>x.p===q.pgid):null; if(g) g.q.push(q); else groups.push({p:q.pgid||null,q:[q]}); });
-      const seed=hashSeed(nis+'|'+ex.id+'|'+s.c+(part||'')), by=[1,2,3].map(l=>shuffled(groups.filter(g=>(g.q[0].lv||2)===l),seed+l));
+      const seed=hashSeed(nis+'|'+ex.id+'|'+s.c+(part||''));
       /* seimbang per tingkat kesulitan: ambil bergiliran sesuai proporsi bank */
-      const tot=by.map(a=>a.length), took=[0,0,0], order=[];
-      while(order.length<groups.length){ let b=-1,best=2; for(let i=0;i<3;i++){ if(took[i]<tot[i]){ const r=(took[i]+.5)/tot[i]; if(r<best){ best=r; b=i; } } } order.push(by[b][took[b]++]); }
-      const chosen=[]; let left=n; order.forEach(g=>{ if(g.q.length<=left){ chosen.push(g.q); left-=g.q.length; } });
-      if(left>0){ const g=order.find(g=>!chosen.includes(g.q)); if(g) chosen.push(g.q.slice(0,left)); }
+      const bal=list=>{ const by=[1,2,3].map(l=>shuffled(list.filter(g=>(g.q[0].lv||2)===l),seed+l)), tot=by.map(a=>a.length), took=[0,0,0], order=[];
+        while(order.length<list.length){ let b=-1,best=2; for(let i=0;i<3;i++){ if(took[i]<tot[i]){ const r=(took[i]+.5)/tot[i]; if(r<best){ best=r; b=i; } } } order.push(by[b][took[b]++]); } return order; };
+      const chosen=[]; let left=n;
+      const take=list=>{ const order=bal(list); order.forEach(g=>{ if(g.q.length<=left){ chosen.push(g.q); left-=g.q.length; } });
+        if(left>0){ const g=order.find(g=>!chosen.includes(g.q)); if(g){ chosen.push(g.q.slice(0,left)); left=0; } } };
+      /* soal yang belum pernah didapat diutamakan; soal lama hanya dipakai bila stok kurang */
+      const old=g=>g.q.some(q=>seen.has(sig(q)));
+      take(groups.filter(g=>!old(g))); if(left>0) take(groups.filter(old));
       shuffled(chosen,seed+9).forEach(g=>g.forEach(q=>ids.push(q.id)));
     });
   });
@@ -5291,7 +5311,7 @@ Exam.start=function(ex){
   if((a.reopened||0)>(a.ut.ro||0)) a.ut={...a.ut,t0:t,ph:'run',ro:a.reopened,x0:(c0&&c0.extraMs)||0};
   const byId={}; qd.questions.forEach(q=>byId[q.id]=q);
   a.ids=a.ids.filter(id=>byId[id]);
-  const opt={}; if(ex.shuffleOpts) a.ids.forEach(id=>{ const q=byId[id]; if(q.type==='mc') opt[id]=shuffled(q.options.map((_,k)=>k),hashSeed(nis+id)); });
+  const opt={}; if(ex.shuffleOpts) a.ids.forEach(id=>{ const q=byId[id]; if(q.type==='mc'||q.type==='mcc') opt[id]=shuffled(q.options.map((_,k)=>k),hashSeed(nis+id)); });
   const qs=a.ids.map(id=>byId[id]);
   this.active={ex,qs,byId,att:a,order:qs.map((_,i)=>i),opt,right:{},cur:0,lastV:0,pendingWarn:false,base:{w:innerWidth,h:innerHeight}};
   const A=this.active; A.ids=subIds(A,a.ut.i); A.cur=Math.min(a.ut.pos||0,Math.max(0,A.ids.length-1));
@@ -5325,12 +5345,12 @@ Exam.show=function(pos,keep){
   A.ex.utbk.subs.forEach((_,i)=>{ const e=$('#gs'+i); if(e) e.className=i<u.i?'done':i===u.i?'cur':''; });
   if(!q){ $('#gobody').innerHTML='<div class="gobrk"><p>Belum ada soal pada subtes ini.</p></div>'; return; }
   const a=A.att.answers[q.id]; let body='';
-  if(q.type==='mc'){ const ord=A.opt[q.id]||q.options.map((_,i)=>i);
-    body=ord.map((oi,p)=>`<div class="opt ${a===oi?'sel':''}" data-o="${oi}"><span class="l">${'ABCDE'[p]||p+1}</span><div>${clean(q.options[oi])}</div></div>`).join(''); }
+  if(q.type==='mc'||q.type==='mcc'){ const ord=A.opt[q.id]||q.options.map((_,i)=>i), m=q.type==='mcc', on=oi=>m?Array.isArray(a)&&a.includes(oi):a===oi;
+    body=ord.map((oi,p)=>`<div class="opt ${on(oi)?'sel':''} ${m?'ck':''}" data-o="${oi}"><span class="l">${m&&on(oi)?'✓':'ABCDE'[p]||p+1}</span><div>${clean(q.options[oi])}</div></div>`).join(''); }
   else if(q.type==='tf') body=`<table class="bs gotbl"><tr><th>Pernyataan</th><th>Benar</th><th>Salah</th></tr>${q.statements.map((st,i)=>{ const v=Array.isArray(a)?a[i]:null; return `<tr><td>${clean(st)}</td><td><input type="radio" name="tf${i}" data-s="${i}" data-v="1" ${v===true?'checked':''}></td><td><input type="radio" name="tf${i}" data-s="${i}" data-v="0" ${v===false?'checked':''}></td></tr>`; }).join('')}</table>`;
   else body=`<input class="sa-in" data-t="sa" inputmode="decimal" autocomplete="off" maxlength="40" placeholder="Ketik angkanya…" value="${esc(typeof a==='string'?a:'')}">`;
   $('#gobody').innerHTML=`<div class="gobook"><section class="gopage" id="goL">${this.passHtml(q)}<div class="gonoq">Soal ${A.cur+1}</div><div class="qtext">${clean(q.text)}</div></section>
-    <section class="gopage" id="goR"><div class="small mut" style="margin-bottom:8px">${q.type==='mc'?'Pilih satu jawaban.':q.type==='tf'?'Tentukan Benar atau Salah tiap pernyataan.':'Isian: tulis angka saja.'}</div>${body}</section></div>`;
+    <section class="gopage" id="goR"><div class="small mut" style="margin-bottom:8px">${q.type==='mc'?'Pilih satu jawaban.':q.type==='mcc'?'Pilihan Ganda Kompleks: pilih SEMUA jawaban yang benar (pilihan salah mengurangi poin).':q.type==='tf'?'Tentukan Benar atau Salah tiap pernyataan.':'Isian: tulis angka saja.'}</div>${body}</section></div>`;
   $$('#gobody img').forEach(im=>{ im.classList.add('qimg'); im.style.cursor='zoom-in'; });
   $('#goL').scrollTop=sl; $('#goR').scrollTop=sr;
   $('#bf').disabled=false; $('#gosend').disabled=false; $('#bp').disabled=A.cur===0; $('#bx').disabled=A.cur>=A.ids.length-1; $('#bf').classList.toggle('act',!!A.att.flags[q.id]);
@@ -5514,17 +5534,17 @@ const stuPage={ live:true,
       $('#x',m).onclick=()=>m.close(); $('#pn',m).onclick=()=>cardPNG(s,ex); $('#pr',m).onclick=()=>{ m.close(); printHTML(cardHTML(s,ex)); }; });
     $$('[data-bs]').forEach(b=>b.onclick=()=>{ const id=b.dataset.bs, p=KV.get('gopub:'+id), a=DB.att(id,nis), qd=DB.qs(id);
       if(!a||!qd) return toast('Pembahasan hanya tersedia di perangkat/sesi tempat kamu mengerjakan.');
-      const by={}; qd.questions.forEach(q=>by[q.id]=q); const kt=q=>{ const k=(p.keys[q.id]||{}).k; if(k===undefined) return '-'; if(q.type==='mc') return clean(q.options[k]); if(q.type==='tf') return k.map((v,i)=>(i+1)+'. '+(v?'Benar':'Salah')).join(', '); return esc((k.a||[]).join(' / ')); };
+      const by={}; qd.questions.forEach(q=>by[q.id]=q); const kt=q=>{ const k=(p.keys[q.id]||{}).k; if(k===undefined) return '-'; if(q.type==='mc') return clean(q.options[k]); if(q.type==='mcc') return k.map(i=>clean(q.options[i])).join('; '); if(q.type==='tf') return k.map((v,i)=>(i+1)+'. '+(v?'Benar':'Salah')).join(', '); return esc((k.a||[]).join(' / ')); };
       const wrong=(a.ids||[]).map(i=>by[i]).filter(q=>q&&p.keys[q.id]&&Score.item(q,p.keys[q.id],a.answers[q.id])<1);
       const m=modal(`<h2>Buku salah (${wrong.length})</h2>${wrong.map(q=>`<div class="qcard"><div class="small gold">${q.sub}</div>${q.passage?`<details><summary>Bacaan</summary>${clean(q.passage)}</details>`:''}<div class="qtext">${clean(q.text)}</div><p>Kunci: <b>${kt(q)}</b></p>${p.explain[q.id]?`<div class="small mut">${clean(p.explain[q.id])}</div>`:''}</div>`).join('')||'<p>Semua benar. Hebat!</p>'}<div class="row" style="justify-content:flex-end"><button class="pri" id="x">Tutup</button></div>`); m.classList.add('wide'); $('#x',m).onclick=()=>m.close(); });
   }
 };
 
 /* ---------- halaman guru ---------- */
-const newQ=sub=>({id:uid('gq'),sub,part:sub==='LIP'?'S':'',lv:2,type:'mc',passage:'',pgid:'',text:'',options:['','','','',''],statements:['','',''],key:null,explain:'',topic:'',at:Date.now(),no:0});
-const hasKey=q=>q.type==='mc'?Number.isInteger(q.key)&&!!(plain(q.options[q.key])||/<img/i.test(q.options[q.key]||'')):q.type==='tf'?Array.isArray(q.key)&&q.key.length===q.statements.length&&q.key.every(v=>v===true||v===false):!!(q.key&&q.key.a&&q.key.a.length);
+const newQ=sub=>({id:uid('gq'),pkg:PKG,sub,part:sub==='LIP'?'S':'',lv:2,type:'mc',passage:'',pgid:'',text:'',options:['','','','',''],statements:['','',''],key:null,explain:'',topic:'',at:Date.now(),no:0});
+const hasKey=q=>q.type==='mcc'?Array.isArray(q.key)&&q.key.length>0&&q.key.every(i=>!!(plain(q.options[i])||/<img/i.test(q.options[i]||''))):q.type==='mc'?Number.isInteger(q.key)&&!!(plain(q.options[q.key])||/<img/i.test(q.options[q.key]||'')):q.type==='tf'?Array.isArray(q.key)&&q.key.length===q.statements.length&&q.key.every(v=>v===true||v===false):!!(q.key&&q.key.a&&q.key.a.length);
 function fromScan(list,defSub){
-  const re=/\[\s*(PU|PPU|PBM|PK|LIP|LBE|PM|saintek|soshum|mudah|sedang|sulit|isian\s*=\s*[^\]]*|bs\s*=\s*[^\]]*)\s*\]/gi;
+  const re=/\[\s*(PU|PPU|PBM|PK|LIP|LBE|PM|pgk|saintek|soshum|mudah|sedang|sulit|isian\s*=\s*[^\]]*|bs\s*=\s*[^\]]*)\s*\]/gi;
   const now0=Date.now(), pg={}; let lastSub=defSub;
   return list.map((s,i)=>{
     const q=newQ(defSub); q.at=now0; q.no=i; const tags=[];
@@ -5533,13 +5553,16 @@ function fromScan(list,defSub){
     let sub=null, part='';
     tags.forEach(t=>{ const u=t.toUpperCase(), l=t.toLowerCase();
       if(CODE.includes(u)) sub=u; else if(l==='saintek') part='S'; else if(l==='soshum') part='H'; else if(l==='mudah') q.lv=1; else if(l==='sedang') q.lv=2; else if(l==='sulit') q.lv=3;
+      else if(l==='pgk') q.type='mcc';
       else if(/^isian/i.test(t)){ q.type='sa'; q.key={a:t.split('=')[1].split('|').map(x=>x.trim()).filter(Boolean)}; }
       else if(/^bs/i.test(t)){ q.type='tf'; q.key=t.split('=')[1].split(/[,;\s]+/).filter(Boolean).map(v=>/^b/i.test(v)); } });
     q.sub=sub||(part?'LIP':defSub); lastSub=q.sub; q.part=q.sub==='LIP'?(part||'S'):'';
+    if(q.type==='mc'&&Array.isArray(s.key)&&s.key.length>1) q.type='mcc';
     const opts=(s.options&&s.options.length?s.options:s.statements||[]).slice(0,q.type==='tf'?8:5);
     if(q.type==='tf'){ q.statements=opts.length?opts:q.statements; q.options=[]; if(q.key.length!==q.statements.length) q.key=null; }
     else if(q.type==='mc'){ if(opts.length){ q.options=opts.slice(); while(q.options.length<5) q.options.push(''); }
       const k=Array.isArray(s.key)?s.key[0]:s.key; q.key=Number.isInteger(k)&&k<5?k:null; }
+    else if(q.type==='mcc'){ q.options=opts.slice(); while(q.options.length<5) q.options.push(''); const k=(Array.isArray(s.key)?s.key:Number.isInteger(s.key)?[s.key]:[]).filter(i=>i<5); q.key=k.length?k:null; }
     else q.options=[];
     if(plain(q.passage)){ const h=String(hashSeed(q.passage)); q.pgid=pg[h]||(pg[h]=uid('pg')); }
     return q;
@@ -5560,14 +5583,15 @@ function editQ(q0,done){
   const read=()=>{ const g=i=>$('#'+i,m); const val=i=>{ const e=g(i); if(!e) return ''; return plain(e.innerHTML)||/<img/i.test(e.innerHTML)?clean(e.innerHTML):''; };
     q.sub=g('es').value; q.part=q.sub==='LIP'?g('ep').value:''; q.lv=+g('el').value; q.text=val('et'); q.passage=val('eb'); q.explain=val('ex');
     if(q.type==='mc'){ q.options=[0,1,2,3,4].map(i=>val('eo'+i)); const r=$('input[name=ek]:checked',m); q.key=r?+r.value:null; }
+    else if(q.type==='mcc'){ q.options=[0,1,2,3,4].map(i=>val('eo'+i)); const k=$$('input[name=ek]:checked',m).map(e=>+e.value); q.key=k.length?k:null; }
     else if(q.type==='tf'){ const st=[],k=[]; $$('.est',m).forEach((e,i)=>{ if(plain(e.innerHTML)){ st.push(clean(e.innerHTML)); const v=$('#esk'+i,m).value; k.push(v===''?null:v==='1'); } }); q.statements=st; q.key=k.length&&k.every(v=>v!==null)?k:null; }
     else { const a=g('ea').value.split('|').map(x=>x.trim()).filter(Boolean); q.key=a.length?{a}:null; } };
   const draw=()=>{
-    if(q.type==='mc'){ while(q.options.length<5) q.options.push(''); } if(q.type==='tf'){ while(q.statements.length<3) q.statements.push(''); }
-    $('#ge',m).innerHTML=`<h2>Soal GO-UTBK</h2><div class="grid g4"><div><label>Subtes</label><select id="es">${CODE.map(c=>`<option value="${c}" ${q.sub===c?'selected':''}>${c}</option>`).join('')}</select></div><div><label>Bagian LIP</label><select id="ep"><option value="S" ${q.part!=='H'?'selected':''}>Saintek</option><option value="H" ${q.part==='H'?'selected':''}>Soshum</option></select></div><div><label>Kesulitan</label><select id="el">${[1,2,3].map(l=>`<option value="${l}" ${q.lv===l?'selected':''}>${LV[l]}</option>`).join('')}</select></div><div><label>Bentuk</label><select id="ety"><option value="mc" ${q.type==='mc'?'selected':''}>Pilihan A–E</option><option value="sa" ${q.type==='sa'?'selected':''}>Isian angka</option><option value="tf" ${q.type==='tf'?'selected':''}>Benar / Salah</option></select></div></div>
+    if(q.type==='mc'||q.type==='mcc'){ while(q.options.length<5) q.options.push(''); } if(q.type==='tf'){ while(q.statements.length<3) q.statements.push(''); }
+    $('#ge',m).innerHTML=`<h2>Soal GO-UTBK</h2><div class="grid g4"><div><label>Subtes</label><select id="es">${CODE.map(c=>`<option value="${c}" ${q.sub===c?'selected':''}>${c}</option>`).join('')}</select></div><div><label>Bagian LIP</label><select id="ep"><option value="S" ${q.part!=='H'?'selected':''}>Saintek</option><option value="H" ${q.part==='H'?'selected':''}>Soshum</option></select></div><div><label>Kesulitan</label><select id="el">${[1,2,3].map(l=>`<option value="${l}" ${q.lv===l?'selected':''}>${LV[l]}</option>`).join('')}</select></div><div><label>Bentuk</label><select id="ety"><option value="mc" ${q.type==='mc'?'selected':''}>Pilihan A–E</option><option value="mcc" ${q.type==='mcc'?'selected':''}>PG Kompleks</option><option value="sa" ${q.type==='sa'?'selected':''}>Isian angka</option><option value="tf" ${q.type==='tf'?'selected':''}>Benar / Salah</option></select></div></div>
     <label>Bacaan (boleh kosong)</label>${rich('eb',q.passage,'Teks bacaan…')}<label>Pertanyaan</label>${rich('et',q.text,'Tulis soal…')}
     <div class="row" style="margin:6px 0"><button class="sm" id="eimg">🖼 Sisipkan gambar ke pertanyaan</button></div>
-    ${q.type==='mc'?q.options.slice(0,5).map((o,i)=>`<div class="row" style="flex-wrap:nowrap;align-items:center;gap:8px"><label style="margin:0;display:flex;gap:4px;align-items:center"><input type="radio" name="ek" value="${i}" ${q.key===i?'checked':''}> ${'ABCDE'[i]}</label><div style="flex:1;min-width:0">${rich('eo'+i,o,'Opsi '+'ABCDE'[i])}</div></div>`).join('')+'<div class="small mut">Tandai lingkaran pada jawaban benar. Jika opsi sudah ada di gambar, biarkan kosong.</div>'
+    ${q.type==='mc'||q.type==='mcc'?q.options.slice(0,5).map((o,i)=>`<div class="row" style="flex-wrap:nowrap;align-items:center;gap:8px"><label style="margin:0;display:flex;gap:4px;align-items:center"><input type="${q.type==='mcc'?'checkbox':'radio'}" name="ek" value="${i}" ${(q.type==='mcc'?Array.isArray(q.key)&&q.key.includes(i):q.key===i)?'checked':''}> ${'ABCDE'[i]}</label><div style="flex:1;min-width:0">${rich('eo'+i,o,'Opsi '+'ABCDE'[i])}</div></div>`).join('')+'<div class="small mut">Tandai lingkaran pada jawaban benar. Jika opsi sudah ada di gambar, biarkan kosong.</div>'
      :q.type==='tf'?q.statements.map((s,i)=>`<div class="row" style="flex-wrap:nowrap;gap:8px"><div style="flex:1;min-width:0"><div class="rich gorich est" contenteditable="true" data-ph="Pernyataan ${i+1}">${clean(s)}</div></div><select id="esk${i}" style="width:auto"><option value="">kunci?</option><option value="1" ${q.key&&q.key[i]===true?'selected':''}>Benar</option><option value="0" ${q.key&&q.key[i]===false?'selected':''}>Salah</option></select></div>`).join('')
      :`<label>Kunci (angka; pisahkan alternatif dengan |)</label><input id="ea" value="${esc(((q.key&&q.key.a)||[]).join(' | '))}">`}
     <label>Pembahasan (boleh kosong)</label>${rich('ex',q.explain,'Pembahasan…')}
@@ -5624,21 +5648,23 @@ const GP={ tab:'bank', sub:'PU', eid:'',
     return `<h2 class="gohd"><span><img src="${SNBT_IMG}" alt="SNBT"></span>GO-UTBK</h2><div class="tabs noprint">${tabs.map(([k,l])=>`<button class="${this.tab===k?'act':''}" data-tab="${k}">${l}</button>`).join('')}</div>${this['h_'+this.tab]()}`;
   },
   h_bank(){
-    const all=bank(), list=all.filter(q=>q.sub===this.sub), nk=all.filter(q=>!hasKey(q)).length;
-    return `<div class="card"><h3>Tambah soal</h3><div class="row"><label style="margin:0">Subtes tujuan</label><select id="gsub" style="width:auto;max-width:100%">${CODE.map(c=>`<option value="${c}" ${this.sub===c?'selected':''}>${c} · ${NAME(c)}</option>`).join('')}</select></div>
+    const all=bank().filter(q=>pkgOf(q)===PKG), list=all.filter(q=>q.sub===this.sub), nk=all.filter(q=>!hasKey(q)).length;
+    return `<div class="card"><h3>Paket soal</h3><div class="row"><select id="gpk" style="width:auto;max-width:100%">${pkgs().map(p=>`<option value="${esc(p)}" ${p===PKG?'selected':''}>${esc(p)} (${bank().filter(q=>pkgOf(q)===p).length} soal)</option>`).join('')}</select><button class="sm" id="gpn">＋ Paket baru</button><button class="sm" id="gpr">✎ Ganti nama</button></div><p class="small mut" style="margin-bottom:0">Buat satu paket untuk tiap try out. Soal paket lama tetap tersimpan, tidak perlu dihapus.</p></div>
+    <div class="card"><h3>Tambah soal ke ${esc(PKG)}</h3><div class="row"><label style="margin:0">Subtes tujuan</label><select id="gsub" style="width:auto;max-width:100%">${CODE.map(c=>`<option value="${c}" ${this.sub===c?'selected':''}>${c} · ${NAME(c)}</option>`).join('')}</select></div>
       <div class="row" style="margin-top:8px"><button class="pri" id="gimp">📂 Pindai file (Word/PDF/TXT)</button><button id="gcam">📷 Foto soal</button><button id="gpic">🖼 Dari galeri</button><button id="gnew">✎ Ketik manual</button></div>
       <div class="row" style="margin-top:8px"><button class="sm" id="gtd">⬇ Template Word</button><button class="sm" id="gtt">⬇ Template TXT</button><button class="sm" id="gsmp">Isi 28 soal contoh</button></div>
       <p class="small mut" style="margin-bottom:0">Tanda seperti [PK] atau [sulit] di awal soal menentukan subtes dan kesulitannya. Tanpa tanda, soal masuk ke subtes tujuan. Tanda: [PU] [PPU] [PBM] [PK] [LIP] [saintek] [soshum] [LBE] [PM] [mudah] [sedang] [sulit] [isian=12] [bs=B,S,B]. Tiap soal diakhiri baris Kunci; gambar ditempel di bawah teks soal.</p><div id="gstat" class="small"></div></div>
     <div class="goChips">${CODE.map(c=>`<button class="${this.sub===c?'act':''}" data-sub="${c}">${c} <b>${all.filter(q=>q.sub===c).length}</b></button>`).join('')}</div>
     ${nk?`<p style="color:var(--bad)">${nk} soal belum punya kunci, tidak ikut dinilai.</p>`:''}
     ${list.map((q,i)=>`<div class="card goitem"><div class="row"><b>${i+1}.</b><span class="pill">${LV[q.lv]}</span>${q.sub==='LIP'?`<span class="pill">${q.part==='H'?'Soshum':'Saintek'}</span>`:''}${q.passage?'<span class="pill">bacaan</span>':''}${/<img/i.test(q.text+q.passage+(q.options||[]).join(''))?'<span class="pill">gambar</span>':''}<span class="pill ${hasKey(q)?'ok':'bad'}">${hasKey(q)?'kunci ✔':'belum ada kunci'}</span><div class="sp"></div><button class="sm" data-ed="${q.id}">Edit</button><button class="sm dng" data-del="${q.id}">Hapus</button></div><div class="small">${esc(plain(q.text).slice(0,150))||'(soal bergambar)'}</div></div>`).join('')||'<div class="card empty">Belum ada soal pada subtes ini.</div>'}
-    ${list.length?`<button class="sm dng" id="gclr">Hapus semua soal ${this.sub}</button>`:''}`;
+    ${list.length?`<button class="sm dng" id="gclr">Hapus soal ${this.sub} di paket ini</button>`:''}`;
   },
   h_pub(){
-    const all=bank(); const t=new Date(); t.setMinutes(0,0,0); const s=t.getTime()+3600000;
-    return `<div class="card"><div class="grid g3"><div><label>Judul</label><input id="pt" value="Try Out GO-UTBK"></div><div><label>Kode ujian</label><input id="pc" value="${genCode()}" style="text-transform:uppercase"></div><div><label>Jeda antar subtes (detik, min 10)</label><input id="pj" type="number" min="10" max="600" value="15"></div>
+    const all=uniq(bank().filter(q=>pkgOf(q)===PKG)); const t=new Date(); t.setMinutes(0,0,0); const s=t.getTime()+3600000;
+    return `<div class="card"><div class="grid g3"><div><label>Judul</label><input id="pt" value="Try Out GO-UTBK ${exams().length+1}"></div><div><label>Kode ujian</label><input id="pc" value="${genCode()}" style="text-transform:uppercase"></div><div><label>Jeda antar subtes (detik, min 10)</label><input id="pj" type="number" min="10" max="600" value="15"></div>
       <div><label>Dibuka</label><input id="ps" type="datetime-local" value="${toLocalInput(s)}"></div><div><label>Ditutup</label><input id="pe" type="datetime-local" value="${toLocalInput(s+6*3600000)}"></div></div>
       <label style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="pseb"> Wajib Safe Exam Browser</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pso" checked> Acak urutan opsi A–E</label></div>
+    <div class="card"><h3>Paket soal yang dipakai</h3>${pkgs().map(p=>`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="pk" value="${esc(p)}" ${p===PKG?'checked':''}> ${esc(p)} <span class="small mut">(${bank().filter(q=>pkgOf(q)===p&&hasKey(q)).length} soal)</span></label>`).join('')}<p class="small mut" style="margin-bottom:0">Siswa diutamakan mendapat soal yang belum pernah ia kerjakan di try out sebelumnya.</p></div>
     <div class="card tbl-wrap"><table class="gotbl"><thead><tr><th>Pakai</th><th>Subtes</th><th>Di bank</th><th>Soal per siswa</th><th>Menit</th></tr></thead><tbody>${SUB.map(([c,n,qn,min])=>{ const have=all.filter(q=>q.sub===c&&hasKey(q)).length; return `<tr data-c="${c}"><td><input type="checkbox" class="pu" ${have?'checked':'disabled'}></td><td><b>${c}</b> <span class="small mut">${n}</span></td><td>${have}</td><td><input type="number" class="pn" min="1" max="${have}" value="${Math.min(qn,have)||''}" style="width:76px" ${have?'':'disabled'}></td><td><input type="number" class="pm" min="1" step="0.5" value="${min}" style="width:86px"></td></tr>`; }).join('')}</tbody></table>
       <p id="ptot"></p><p class="small mut">Waktu awal mengikuti UTBK 2026 (total 195 menit). Jika jumlah di bank lebih banyak dari soal per siswa, tiap siswa mendapat susunan berbeda yang seimbang tingkat kesulitannya.</p>
       <button class="pri" id="pgo">Terbitkan try out</button></div>`;
@@ -5656,12 +5682,16 @@ const GP={ tab:'bank', sub:'PU', eid:'',
     const re=()=>App.renderPage();
     $$('[data-tab]').forEach(b=>b.onclick=()=>{ this.tab=b.dataset.tab; re(); });
     if(this.tab==='bank'){
+      $('#gpk').onchange=e=>{ setPkg(e.target.value); re(); };
+      const ask=(title,val,ok)=>{ const m=modal(`<h2>${title}</h2><input id="pkn" maxlength="40" value="${esc(val)}"><div class="row" style="justify-content:flex-end;margin-top:10px"><button id="x">Batal</button><button class="pri" id="y">Simpan</button></div>`); $('#x',m).onclick=()=>m.close(); $('#y',m).onclick=()=>{ const v=$('#pkn',m).value.trim(); if(!v) return toast('Isi nama paket.'); if(v!==val&&pkgs().includes(v)) return toast('Nama paket sudah dipakai.'); m.close(); ok(v); re(); }; };
+      $('#gpn').onclick=()=>{ let i=pkgs().length+1; while(pkgs().includes('Paket '+i)) i++; ask('Paket soal baru','Paket '+i,setPkg); };
+      $('#gpr').onclick=()=>ask('Ganti nama paket',PKG,v=>{ const old=PKG; bank().filter(q=>pkgOf(q)===old).forEach(q=>save({...q,pkg:v})); setPkg(v); });
       const sel=$('#gsub'); sel.onchange=()=>{ this.sub=sel.value; re(); };
       $$('[data-sub]').forEach(b=>b.onclick=()=>{ this.sub=b.dataset.sub; re(); });
       const file=(accept,cap,fn,multi)=>{ const f=document.createElement('input'); f.type='file'; f.accept=accept; if(cap) f.capture='environment'; f.multiple=!!multi; f.style.display='none'; document.body.appendChild(f); f.onchange=()=>{ fn([...f.files]); f.remove(); }; f.click(); };
-      $('#gimp').onclick=()=>file('.docx,.pdf,.txt,.md,.html,.htm',false,async files=>{ const stat=t=>{ const e=$('#gstat'); if(e) e.textContent=t; }; let n=0,nk=0;
-        for(const f of files){ try{ stat('Memindai '+f.name+'…'); const r=await Scanner.scan(f,stat); const qs=fromScan(r.questions,this.sub); qs.forEach(q=>{ save(q); n++; if(!hasKey(q)) nk++; }); }catch(e){ console.error(e); toast(f.name+': '+e.message,6000); } }
-        toast(n?`${n} soal masuk bank${nk?`, ${nk} belum ada kunci`:''}.`:'Tidak ada soal terbaca. Cek formatnya dengan template.',6000); re(); },true);
+      $('#gimp').onclick=()=>file('.docx,.pdf,.txt,.md,.html,.htm',false,async files=>{ const stat=t=>{ const e=$('#gstat'); if(e) e.textContent=t; }; let n=0,nk=0,dup=0; const have=new Set(bank().filter(q=>pkgOf(q)===PKG).map(sig));
+        for(const f of files){ try{ stat('Memindai '+f.name+'…'); const r=await Scanner.scan(f,stat); const qs=fromScan(r.questions,this.sub); qs.forEach(q=>{ const k=sig(q); if(have.has(k)){ dup++; return; } have.add(k); save(q); n++; if(!hasKey(q)) nk++; }); }catch(e){ console.error(e); toast(f.name+': '+e.message,6000); } }
+        toast(n||dup?`${n} soal masuk ${PKG}${dup?`, ${dup} soal kembar dilewati`:''}${nk?`, ${nk} belum ada kunci`:''}.`:'Tidak ada soal terbaca. Cek formatnya dengan template.',6000); re(); },true);
       const photo=cap=>file('image/*',cap,async f=>{ if(!f[0]) return; photoTool(await Scanner.shrink(f[0],1800),this.sub,q=>{ this.sub=q.sub; re(); }); });
       $('#gcam').onclick=()=>photo(true); $('#gpic').onclick=()=>photo(false);
       $('#gnew').onclick=()=>editQ(newQ(this.sub),q=>{ this.sub=q.sub; re(); });
@@ -5670,9 +5700,11 @@ const GP={ tab:'bank', sub:'PU', eid:'',
       $('#gsmp').onclick=()=>{ sampleQs().forEach(save); toast('28 soal contoh masuk bank.'); re(); };
       $$('[data-ed]').forEach(b=>b.onclick=()=>editQ(KV.get('gobank:'+b.dataset.ed),q=>{ this.sub=q.sub; re(); }));
       $$('[data-del]').forEach(b=>b.onclick=async()=>{ if(await confirmBox('Hapus soal ini dari bank?','Hapus')){ KV.del('gobank:'+b.dataset.del); re(); } });
-      const cl=$('#gclr'); if(cl) cl.onclick=async()=>{ if(await confirmBox(`Hapus semua soal ${this.sub} dari bank?`,'Hapus')){ bank().filter(q=>q.sub===this.sub).forEach(q=>KV.del('gobank:'+q.id)); re(); } };
+      const cl=$('#gclr'); if(cl) cl.onclick=async()=>{ if(await confirmBox(`Hapus soal ${this.sub} dari ${esc(PKG)}?`,'Hapus')){ bank().filter(q=>q.sub===this.sub&&pkgOf(q)===PKG).forEach(q=>KV.del('gobank:'+q.id)); re(); } };
     } else if(this.tab==='pub'){
       const rows=()=>$$('tr[data-c]').filter(tr=>$('.pu',tr).checked).map(tr=>({c:tr.dataset.c,n:Math.max(1,Math.min(+$('.pn',tr).max,Math.round(+$('.pn',tr).value)||1)),min:Math.max(1,+$('.pm',tr).value||1)}));
+      const chosenBank=()=>{ const on=$$('.pk').filter(e=>e.checked).map(e=>e.value); return uniq(bank().filter(q=>on.includes(pkgOf(q))&&hasKey(q))); };
+      $$('.pk').forEach(e=>e.onchange=()=>{ const all=chosenBank(); $$('tr[data-c]').forEach(tr=>{ const c=tr.dataset.c, have=all.filter(q=>q.sub===c).length, pu=$('.pu',tr), pn=$('.pn',tr), qn=SUB.find(x=>x[0]===c)[2]; tr.cells[2].textContent=have; pu.disabled=pn.disabled=!have; pu.checked=!!have; pn.max=have; pn.value=Math.min(qn,have)||''; }); tot(); });
       const tot=()=>{ const r=rows(); $('#ptot').innerHTML=`Total: <b>${r.reduce((a,s)=>a+s.n,0)} soal</b> · <b>${fm(r.reduce((a,s)=>a+s.min,0))} menit</b> (di luar jeda)`; };
       $$('.pu,.pn,.pm').forEach(e=>e.oninput=tot); tot();
       $('#pgo').onclick=()=>{ const subs=rows(); if(!subs.length) return toast('Isi bank soal dan pilih minimal satu subtes.');
@@ -5680,10 +5712,10 @@ const GP={ tab:'bank', sub:'PU', eid:'',
         if(!title) return toast('Isi judul.'); if(code.length<3) return toast('Kode minimal 3 karakter.'); if(!(end>start)) return toast('Waktu tutup harus setelah waktu buka.');
         const minTot=subs.reduce((a,s)=>a+s.min,0), dur=Math.ceil(minTot+(subs.length-1)*gap/60+2); if(end-start<dur*60000) return toast('Jendela ujian lebih pendek dari total waktu pengerjaan.',5000);
         const id=uid('gu'), cs=subs.map(s=>s.c), keys={}, explain={}, diffSet={};
-        const qs=bank().filter(q=>cs.includes(q.sub)&&hasKey(q)).map(q=>{ keys[q.id]={k:q.key}; diffSet[q.id]=D2B[q.lv]; if(q.explain) explain[q.id]=q.explain;
-          return {id:q.id,type:q.type,sub:q.sub,part:q.part||'',lv:q.lv,passage:q.passage||'',pgid:q.pgid||'',text:q.text,options:q.type==='mc'?q.options.filter(o=>o):[],statements:q.type==='tf'?q.statements:[],left:[],right:[],topic:q.topic||''}; });
+        const qs=chosenBank().filter(q=>cs.includes(q.sub)).map(q=>{ keys[q.id]={k:q.key}; diffSet[q.id]=D2B[q.lv]; if(q.explain) explain[q.id]=q.explain;
+          return {id:q.id,type:q.type,sub:q.sub,part:q.part||'',lv:q.lv,passage:q.passage||'',pgid:q.pgid||'',text:q.text,options:q.type==='mc'||q.type==='mcc'?q.options.filter(o=>o):[],statements:q.type==='tf'?q.statements:[],left:[],right:[],topic:q.topic||''}; });
         /* opsi kosong dibuang: sesuaikan indeks kunci */
-        bank().forEach(q=>{ if(keys[q.id]&&q.type==='mc') keys[q.id]={k:q.options.slice(0,q.key).filter(o=>o).length}; });
+        bank().forEach(q=>{ const at=i=>q.options.slice(0,i).filter(o=>o).length; if(keys[q.id]&&q.type==='mc') keys[q.id]={k:at(q.key)}; if(keys[q.id]&&q.type==='mcc') keys[q.id]={k:q.key.map(at)}; });
         KV.set('qs:'+id,{questions:qs,v:Date.now()}); KV.set('key:'+id,{keys,explain,diff:diffSet,diffSet}); KV.set('cfg:'+id,{code});
         KV.set('exam:'+id,{id,mapel:'GO-UTBK',title,start,end,duration:dur,count:subs.reduce((a,s)=>a+s.n,0),codeHash:Sync.mode==='server'?'':codeHash(id,code),seb:$('#pseb').checked,shuffle:false,shuffleOpts:$('#pso').checked,scoring:Sc.cfg({}),utbk:{gap,subs},released:true,createdAt:Date.now(),updatedAt:Date.now()});
         this.eid=id; this.tab='res'; toast('Try out terbit. Siswa melihatnya di tombol GO-UTBK.'); re(); };
