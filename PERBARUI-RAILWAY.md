@@ -1,3 +1,39 @@
+## Pembaruan 31 Desember 2026 (versi pilihan: pembahasan, rumus, jeda, kalender)
+
+- PDF & Word (Kartu Soal dan naskah): pangkat, pecahan, akar, dan rumus kimia kini tercetak rapi (di Word, pecahan tampil pembilang atas / penyebut bawah).
+Ganti di repositori: `ExcelNation-CBT-Edu.html`, `server.js`, `sw.js`, lalu deploy ulang. Volume `/data` jangan dihapus.
+Aplikasi baru: ikuti bagian "Error docker VOLUME" di bawah untuk membuat Volume, set `DATA_DIR=/data`, `TRUST_PROXY=1`, dan `TEACHER_CODE` (kode guru rahasia).
+
+## Pembaruan 29 Desember 2026 (intro GIF, karakter level, Kalender Akademik)
+
+Ganti di repositori: `ExcelNation-CBT-Edu.html`, `server.js`, `sw.js`, lalu deploy ulang. Ketiganya wajib diganti bersama. Volume data jangan dihapus.
+
+## Pembaruan 29 Desember 2026 (laporan GO-UTBK & intro baru)
+
+Ganti di repositori: `ExcelNation-CBT-Edu.html`, `server.js`, `sw.js`, lalu deploy ulang. Volume data jangan dihapus.
+Untuk hasil lama: buka GO-UTBK, tekan "Hitung ulang skor IRT", lalu "Perbarui publikasi".
+
+# Pembaruan 29 Desember (wajib unggah 3 berkas)
+
+Unggah **ExcelNation-CBT-Edu.html**, **server.js**, dan **sw.js**, lalu tunggu Railway selesai deploy.
+
+Sesudah itu, untuk try out GO-UTBK lama: buka *GO-UTBK → Skor & Laporan*, tekan **Hitung ulang skor IRT**, lalu **Perbarui publikasi**.
+
+---
+
+## Pembaruan Quizzie & Aksara (28 Desember)
+
+Unggah ulang TIGA berkas ke GitHub/Railway: `ExcelNation-CBT-Edu.html`, `server.js`, dan `sw.js`.
+Tanpa `server.js` yang baru, kuis live tidak bisa berjalan.
+
+Cara memakai Quizzie:
+1. Guru: menu Quizzie > Kuis baru (atau Salin kuis contoh) > Susun soal > Mulai sesi live.
+2. Siswa: buka alamat server > menu Quizzie > Masuk ke sesi > Gabung.
+3. Sesi live disimpan di memori server. Bila server dimulai ulang, mulai sesi baru (soal tetap tersimpan).
+4. Skor GO-UTBK lama perlu ditekan "Hitung ulang skor IRT" lalu dipublikasikan lagi agar memakai aturan baru.
+
+---
+
 # Memperbarui web app Railway ke ExcelNation CBT Edu — Versi Final
 
 Aplikasi ini server Node tanpa dependensi, jadi memperbarui = mengganti file di repo yang tersambung ke Railway. Data siswa/ujian tersimpan di *Volume* (`/data`) dan **tidak ikut terhapus** saat redeploy.
@@ -47,3 +83,12 @@ Baru: ruang tematik (Masjid, Stadion GBK, Lab Terpadu, Lab Fisika, Farmasi, Klin
 
 ## Error "docker VOLUME ... is not supported, use Railway Volumes"
 Baris `VOLUME` sudah dihapus dari Dockerfile. Buat Volume lewat Railway: tekan lama/klik kanan kanvas proyek → Volume → pilih layanan aplikasi → mount path `/data`. Variabel `DATA_DIR=/data`.
+
+## Pembaruan 27 Des 2026 — The Dream Chaser
+- Ganti: ExcelNation-CBT-Edu.html, sw.js, manifest.webmanifest, semua icon-*.png, GoUTBK-Template.docx.
+- Folder intro/ hanya salinan video dan lagu (sudah tertanam di aplikasi), tidak perlu diunggah.
+- Volume /data jangan dihapus. Ikon di layar utama HP baru berganti setelah aplikasi dipasang ulang.
+
+## Pembaruan 28 Des 2026
+- Ganti: ExcelNation-CBT-Edu.html, sw.js, manifest.webmanifest, semua icon-*.png.
+- Volume /data jangan dihapus. Ikon di layar utama HP baru berganti setelah aplikasi dipasang ulang.

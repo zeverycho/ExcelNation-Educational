@@ -77,7 +77,7 @@ const fails=new Map();
 function blocked(key){ const f=fails.get(key); return !!(f&&f.until>Date.now()); }
 function fail(key,max,win,lock){ const t=Date.now(); let f=fails.get(key); if(!f||t-f.first>win) f={n:0,first:t,until:0,win}; f.n++; if(f.n>=max) f.until=t+lock; fails.set(key,f); }
 const ipOf=req=>TRUST?(String(req.headers['x-forwarded-for']||'').split(',')[0].trim()||req.socket.remoteAddress):req.socket.remoteAddress;
-const TEACHER_ONLY=/^(key:|cfg:|res:|bank:|man:|gobank:|gores:|arc:)/;
+const TEACHER_ONLY=/^(key:|cfg:|res:|bank:|man:|gobank:|gores:|arc:|cal:)/;
 const role=req=>{ const t=req.headers['x-teacher']; return t&&tokOk(t)?'teacher':'student'; };
 const nisOf=req=>String(req.headers['x-nis']||'').slice(0,20);
 function canRead(k,r,nis){
@@ -107,6 +107,85 @@ const send=(res,code,obj,req)=>{ const s=JSON.stringify(obj); if(req&&s.length>4
 /* HTML: hash kode guru DIHAPUS dari berkas yang dikirim ke siswa (login guru diperiksa server) */
 let hc={mt:0,raw:null,gz:null};
 function page(cb){ fs.stat(HTML,(e,st)=>{ if(e) return cb(e); if(hc.mt===st.mtimeMs&&hc.gz) return cb(null,hc); fs.readFile(HTML,'utf8',(e2,t)=>{ if(e2) return cb(e2); readBuild(t); t=t.replace(/const TEACHER_HASH = '[0-9a-f]{64}';/,"const TEACHER_HASH = '';"); const raw=Buffer.from(t); zlib.gzip(raw,{level:9},(e3,gz)=>{ if(e3) return cb(e3); hc={mt:st.mtimeMs,raw,gz}; cb(null,hc); }); }); }); }
+/* mesin Quizzie: dipakai server.js (sesi live) dan aplikasi (latihan mandiri) */
+function QuizEngine(){
+  let S=null;
+  const shuf=a=>{ const b=a.slice(); for(let i=b.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [b[i],b[j]]=[b[j],b[i]]; } return b; };
+  const mix=a=>{ let b=shuf(a); if(a.length>1&&b.join('|')===a.join('|')) b.push(b.shift()); return b; };
+  const pair=(x,y)=>[x,y].sort((a,b)=>(a===a.toUpperCase()?0:1)-(b===b.toUpperCase()?0:1)||a.localeCompare(b)).join('');
+  /* gamet boleh lebih dari satu huruf (dihibrid): dipasangkan per gen, mis. Bk x bK = BbKk */
+  const geno=(x,y)=>Array.from({length:x.length},(_,i)=>pair(x[i],y[i]||x[i])).join('');
+  const phen=g=>(g.match(/../g)||[]).map(p=>p[0]===p[0].toUpperCase()?p[0]+'_':p).join('');
+  const cells=q=>{ const o=[]; q.p1.forEach(a=>q.p2.forEach(b=>o.push(geno(a,b)))); return o; };
+  const color=(q,g)=>q.cmap[g]||q.cmap[phen(g)]||'';
+  const genos=q=>{ const all=[...q.p1,...q.p2]; let out=[''];
+    for(let i=0;i<all[0].length;i++){ const al=[...new Set(all.map(x=>x[i]))], ps=[...new Set(al.flatMap(a=>al.map(b=>pair(a,b))))]; out=out.flatMap(o=>ps.map(p=>o+p)); }
+    return out.sort(); };
+  function grade(q,a){
+    if(a===null||a===undefined) return 0;
+    if(q.t==='gen'){ const c=cells(q); let n=0; c.forEach((g,i)=>{ if(a.g&&a.g[i]===g) n++; if(a.c&&a.c[i]===color(q,g)) n++; }); return n/(c.length*2); }
+    const part=want=>Array.isArray(a)?want.filter((w,i)=>a[i]===w).length/want.length:0;
+    if(q.t==='ord') return part(q.steps);
+    if(q.t==='match') return part(q.pairs.map(p=>p[1]));
+    if(q.t==='tbl') return part(q.rows.map(r=>r[1]));
+    return a===q.k?1:0;
+  }
+  function pub(q){
+    const b={t:q.t,q:q.q,time:q.time};
+    if(q.t==='mc') b.o=q.o;
+    if(q.t==='gen'){ b.p1=q.p1; b.p2=q.p2; b.palette=q.palette; b.genos=genos(q); b.rule=q.rule||''; }
+    if(q.t==='lab'){ b.sample=q.sample; b.reagent=q.reagent; b.rc=q.rc; b.res=q.res; b.o=q.o; }
+    if(q.t==='ord') b.steps=mix(q.steps);
+    if(q.t==='match'){ b.l=q.pairs.map(p=>p[0]); b.r=mix(q.pairs.map(p=>p[1])); }
+    if(q.t==='tbl'){ b.cols=q.cols; b.rows=q.rows.map(r=>r[0]); }
+    if(q.t==='flash'){ b.info=q.info; b.memo=q.memo; b.o=q.o; }
+    return b;
+  }
+  const keyOf=q=>q.t==='gen'?{g:cells(q),c:cells(q).map(g=>color(q,g))}:q.t==='ord'?q.steps:q.t==='match'?q.pairs.map(p=>p[1]):q.t==='tbl'?q.rows.map(r=>r[1]):q.k;
+  const LEAD=3200;
+  const durOf=q=>((+q.time||30)+(q.t==='flash'?(+q.memo||10):0))*1000;
+  function open(i){ const q=S.qs[i]; S.i=i; S.phase='q'; S.paused=false; S.dur=durOf(q); S.start=Date.now()+LEAD; S.ends=S.start+S.dur; S.pub=pub(q); }
+  function reveal(){
+    if(!S||S.phase!=='q') return; S.phase='reveal'; const q=S.qs[S.i];
+    for(const p of Object.values(S.players)){ const r=p.ans[S.i];
+      if(r&&r.frac>0){ p.streak=r.frac>=1?p.streak+1:0; const bonus=r.frac>=1?50*Math.min(4,Math.max(0,p.streak-1)):0; r.got=r.pts+bonus; p.score+=r.got; if(r.frac>=1){ p.ok++; p.speed+=r.ms; } }
+      else { p.streak=0; if(r) r.got=0; } }
+  }
+  const board=()=>Object.entries(S.players).map(([nis,p])=>({nis,name:p.name,score:p.score,ok:p.ok,streak:p.streak,speed:p.ok?p.speed/p.ok:0})).sort((a,b)=>b.score-a.score||a.speed-b.speed);
+  function tick(){ if(S&&S.phase==='q'&&!S.paused){ const P=Object.values(S.players); if(Date.now()>S.ends+900||(P.length&&Date.now()>S.start&&P.every(p=>p.ans[S.i]))) reveal(); } }
+  function view(role,nis){
+    if(!S) return {on:false};
+    const t=Date.now(), now=S.paused?S.pausedAt:t, B=board(), rank=B.findIndex(x=>x.nis===nis);
+    const v={on:true,sid:S.sid,title:S.title,phase:S.phase,i:S.i,n:S.qs.length,paused:S.paused,count:B.length,joined:rank>=0};
+    if(S.phase==='q'){ v.dur=S.dur; v.lead=Math.max(0,S.start-now); v.left=Math.max(0,Math.min(S.dur,S.ends-now)); v.q=S.pub; v.answered=B.filter(x=>S.players[x.nis].ans[S.i]).length; }
+    if(S.phase==='reveal'){ v.q=S.pub; v.key=keyOf(S.qs[S.i]); v.explain=S.qs[S.i].explain||''; v.right=B.filter(x=>{ const r=S.players[x.nis].ans[S.i]; return r&&r.frac>=1; }).length; }
+    if(S.phase==='lobby'||role==='teacher') v.names=B.map(x=>x.name);
+    if(S.phase==='reveal'||S.phase==='end'||role==='teacher') v.board=B.slice(0,S.phase==='end'?60:6);
+    if(rank>=0){ const p=S.players[nis], r=p.ans[S.i]; v.me={score:p.score,rank:rank+1,streak:p.streak,ok:p.ok,sent:!!r}; if(S.phase==='reveal'&&r){ v.me.got=r.got; v.me.frac=r.frac; } }
+    return v;
+  }
+  function handle(role,nis,op,b){
+    tick();
+    if(op!=='state'){
+      if(role==='teacher'&&op==='create'){ const z=b.quiz; if(!z||!Array.isArray(z.questions)||!z.questions.length) return {error:'Kuis masih kosong.'}; S={sid:Date.now().toString(36),title:String(z.title||'Quizzie'),qs:z.questions,players:{},phase:'lobby',i:-1}; }
+      else if(!S) return {on:false};
+      else if(op==='join'){ if(!nis) return {error:'NIS tidak ada.'}; if(!S.players[nis]) S.players[nis]={name:String(b.name||nis).slice(0,60),score:0,ok:0,speed:0,streak:0,ans:{}}; }
+      else if(op==='answer'){ const p=S.players[nis]; if(p&&S.phase==='q'&&b.i===S.i&&!p.ans[S.i]&&!S.paused&&Date.now()>=S.start-300){ const frac=grade(S.qs[S.i],b.a), rem=Math.max(0,Math.min(1,(S.ends-Date.now())/S.dur)); p.ans[S.i]={frac,ms:Math.max(0,Date.now()-S.start),pts:Math.round(frac*(500+500*rem))}; tick(); } }
+      else if(role!=='teacher') return {error:'Hanya guru.',code:403};
+      else if(op==='next'){ if(S.phase==='lobby'||S.phase==='reveal'){ if(S.i+1<S.qs.length) open(S.i+1); else S.phase='end'; } }
+      else if(op==='reveal') reveal();
+      else if(op==='pause'){ if(S.phase==='q'&&!S.paused){ S.paused=true; S.pausedAt=Date.now(); } }
+      else if(op==='resume'){ if(S.paused){ const d=Date.now()-S.pausedAt; S.ends+=d; S.start+=d; S.paused=false; } }
+      else if(op==='add'){ if(S.phase==='q'){ const ms=Math.max(5,Math.min(120,+b.s||10))*1000; S.ends+=ms; S.dur+=ms; } }
+      else if(op==='end'){ reveal(); S.phase='end'; }
+      else if(op==='close') S=null;
+    }
+    return view(role,nis);
+  }
+  return {handle,grade,pub,cells,geno,phen};
+}
+
+const QZ=QuizEngine();
 http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://x'), r=role(req), nis=nisOf(req), ip=ipOf(req);
   try{
@@ -134,6 +213,7 @@ http.createServer(async(req,res)=>{
         if(nm){ if(!BRE.test(nm)) return send(res,400,{error:'x'}); const j=readBak(nm); delete j.vapid; delete j.push; return send(res,200,j); }
         return send(res,200,{list:listBak()});
       }catch(e){ console.error(e); return send(res,500,{error:'Cadangan gagal diproses.'}); } }
+    if(u.pathname==='/api/quiz'){ const b=req.method==='POST'?await body(req,r==='teacher'?4e6:2e5):null; const o=QZ.handle(r,nis,b?String(b.op):'state',b||{}); return send(res,o.error?(o.code||400):200,o,req); }
     if(u.pathname==='/api/whoami') return send(res,200,{role:r});
     if(u.pathname==='/api/teacher-login'&&req.method==='POST'){
       const key='tl:'+ip; if(blocked(key)) return send(res,429,{error:'Terlalu banyak percobaan. Coba lagi beberapa menit.'});
